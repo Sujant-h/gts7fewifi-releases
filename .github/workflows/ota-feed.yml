@@ -1,8 +1,16 @@
 name: OTA feed
 
+# PR: geaenderte Feeds gegen den Basis-Commit (Zeitstempel steigt, Upgradebericht, Download,
+#     OTA-Metadaten, Signatur). push auf main: dasselbe gegen den vorigen Stand (faengt Direkt-Pushes).
+# schedule/workflow_dispatch: beide veroeffentlichten Feeds komplett (geloeschte oder ersetzte Assets).
 on:
   pull_request:
     branches: [main]
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -11,13 +19,37 @@ jobs:
   verify:
     name: Verify OTA feed
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Verify changed feeds
+      # Pruefskript und Zertifikat aus dem Basis-Commit: ein PR kann seine eigene Pruefung nicht
+      # abschwaechen. Nur wenn die Basis sie noch nicht hat (erster PR), gilt der Stand im PR.
+      - name: Load checker from base
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: python3 -I .github/scripts/check-ota-download.py --feed-pr-base "$BASE_SHA"
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -eu
+          dir="$RUNNER_TEMP/checker"
+          mkdir -p "$dir"
+          if [ -n "$BASE_SHA" ] && git cat-file -e "$BASE_SHA:.github/scripts/check-ota-download.py" 2>/dev/null \
+             && git cat-file -e "$BASE_SHA:.github/releasekey.x509.pem" 2>/dev/null; then
+            git show "$BASE_SHA:.github/scripts/check-ota-download.py" > "$dir/check.py"
+            git show "$BASE_SHA:.github/releasekey.x509.pem" > "$dir/releasekey.x509.pem"
+            echo "Pruefskript aus $BASE_SHA"
+          else
+            echo "::warning::Pruefskript fehlt im Basis-Commit, nutze den Stand im PR (Ersteinrichtung)"
+            cp .github/scripts/check-ota-download.py "$dir/check.py"
+            cp .github/releasekey.x509.pem "$dir/releasekey.x509.pem"
+          fi
+          openssl x509 -in "$dir/releasekey.x509.pem" -noout -subject -fingerprint -sha256
+      - name: Verify changed feeds
+        if: github.event_name == 'pull_request' || github.event_name == 'push'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: python3 -I "$RUNNER_TEMP/checker/check.py" --cert "$RUNNER_TEMP/checker/releasekey.x509.pem" --feed-pr-base "$BASE_SHA"
+      - name: Verify published feeds
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        run: python3 -I "$RUNNER_TEMP/checker/check.py" --cert "$RUNNER_TEMP/checker/releasekey.x509.pem" gts7fewifi-microg.json gts7fewifi-vanilla.json

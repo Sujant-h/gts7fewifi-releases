@@ -64,7 +64,12 @@ Device changes, build scripts and tests were developed with an AI coding assista
 Every change was reviewed, built and tested on an SM-T733 before release; commits made with AI help carry a
 `Co-Authored-By: Claude` trailer.
 
-The updater feed is updated after the published OTA download is verified.
+The updater feed is updated after the published OTA download is verified (size, SHA-256, OTA metadata and the
+whole-file signature against the release key in `.github/releasekey.x509.pem`). A microG feed update also needs an
+upgrade report in `ota-upgrade-microg.json`: an update test on the tablet from the previously published build
+(`method` `device`), or, when the tablet does not run that build, a comparison of both OTA packages without errors
+(`method` `static`: keys, partition sizes, encryption and mount settings, signing certificates of all packages, APEX
+versions) that names the exact previous zip.
 
 ## Credits
 
