@@ -1,14 +1,14 @@
 [
   {
-    "datetime": 1795652205,
+    "datetime": 1796801462,
     "files": [
       {
-        "filename": "lineage-24.0-20261126-UNOFFICIAL-gts7fewifi-microg.zip",
-        "os_patch_level": "2026-11-01",
+        "filename": "lineage-24.0-20261209-UNOFFICIAL-gts7fewifi-microg.zip",
+        "os_patch_level": "2026-12-01",
         "os_sdk_level": 37,
-        "sha256": "9b7b06278f92c1b686aa6f3ee29fdef4e3696aac5b112a705a5990bf3c9f52e9",
-        "size": 1360946293,
-        "url": "https://github.com/Sujant-h/gts7fewifi-releases/releases/download/24.0-20261126/lineage-24.0-20261126-UNOFFICIAL-gts7fewifi-microg.zip"
+        "sha256": "43e9517def37507fb7966cc20103628178ba86f1a3dcf3b501d6557d2137b1cd",
+        "size": 1328951038,
+        "url": "https://github.com/Sujant-h/gts7fewifi-releases/releases/download/24.0-20261209/lineage-24.0-20261209-UNOFFICIAL-gts7fewifi-microg.zip"
       }
     ],
     "type": "unofficial",

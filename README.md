@@ -44,7 +44,9 @@ certificates):
 
 Every release is tagged with its version (e.g. `24.0-20261113`) in the repositories below; the tag points to the
 exact commit that was built (including the applied LineageOS Gerrit changes). The full pinned manifest of all
-projects is in [`manifests/`](manifests/).
+projects is in [`manifests/`](manifests/). Changes to LineageOS projects that have no fork here (framework,
+recovery, build, lineage-sdk, LineageParts, partner_gms) are in [`patches/<release>/`](patches/), applied with
+`git am` on top of the commit the manifest names.
 
 | Part | Repository |
 |---|---|
@@ -52,7 +54,7 @@ projects is in [`manifests/`](manifests/).
 | Common tree | https://github.com/Sujant-h/android_device_samsung_sm7325-common (+ open LineageOS Gerrit changes, topic `T733-bringup`) |
 | Kernel (GPL source) | https://github.com/Sujant-h/android_kernel_samsung_sm7325 |
 | Common vendor blobs | https://github.com/Sujant-h/proprietary_vendor_samsung_sm7325-common |
-| microG | https://github.com/lineageos4microg/android_vendor_partner_gms (commit `8b49146`) |
+| microG | https://github.com/lineageos4microg/android_vendor_partner_gms (commit `b910713`, without the F-Droid Privileged Extension) |
 
 Branch for development: `lineage-24.0-ss`. The device-specific Samsung blobs (`vendor/samsung/gts7fewifi`) are not
 published separately; to build yourself, extract them from a tablet running T733XXS9DYF1 with

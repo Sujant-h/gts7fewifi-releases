@@ -1,0 +1,107 @@
+From f384c42f6151db2bf23cb59de12b88177f95b0ee Mon Sep 17 00:00:00 2001
+From: Joey <joey@evolution-x.org>
+Date: Mon, 13 Jul 2026 00:12:02 +0900
+Subject: [PATCH] ProcessList: fix isolated UID allocation for app zygotes
+
+createAppZygoteForProcessIfNeeded() used getIsolatedUidRangeLocked(), a
+lookup-only call that returns null if the isolated UID range for a
+process was not already created earlier in newProcessRecordLocked().
+This assumption breaks for services like Chromium-based browsers'
+NativeOnlySandboxedProcessService0, causing an NPE on uidRange.mFirstUid
+during app zygote creation, which cascades into repeated process start
+failures and an eventual ANR/freeze in the browser. Switch to
+getOrCreateIsolatedUidRangeLocked() to match the allocation path already
+used elsewhere in this file, and add a null guard for the exhausted-range
+case so a failed allocation throws a RuntimeException handled by the
+existing catch block in startProcessLocked(), instead of crashing the
+AMS thread.
+
+Separately, getOrCreateIsolatedUidRangeLocked(ApplicationInfo,
+HostingRecord) selected the isolated UID pool for app-zygote-hosted
+processes using the condition Flags.useSafesetidUidPolicy2() &&
+UidTransitionPolicy.isEnabled(), while createAppZygoteForProcessIfNeeded()
+gated the same decision on the stricter Flags.useSafesetidUidPolicy2() &&
+UidTransitionPolicy.isEnabled() && getUidTransitionPolicy() != null.
+getUidTransitionPolicy() returns null whenever UidTransitionPolicy
+initialization fails (e.g. mUidTransitionPolicy.clear() throwing), which
+is a real, coded fallback path rather than a theoretical one. When that
+null case is hit, the app zygote itself is created with a seccomp
+setresuid/setresgid range filter installed from
+mAppIsolatedUidRangeAllocator's narrow per-app range (the else branch in
+createAppZygoteForProcessIfNeeded), but getOrCreateIsolatedUidRangeLocked
+still hands out child process gids from the wide mGlobalAppIsolatedUids
+pool, since its condition never re-checks getUidTransitionPolicy() !=
+null. The gid assigned to a forked child then almost always falls outside
+the range the app zygote's seccomp filter was installed with, and
+setresgid() in SpecializeCommon is rejected with SIGSYS, killing the
+process during zygote specialization. This reproduces reliably for any
+service using android:useAppZygote="true" and presents as repeated
+native_app_zygote crashes and "start timeout" process kills in logcat.
+Align getOrCreateIsolatedUidRangeLocked's pool-selection condition with
+createAppZygoteForProcessIfNeeded's by adding the missing
+getUidTransitionPolicy() != null check, so both the seccomp filter
+installed on the app zygote and the gids handed to its children are
+always drawn from the same UID pool.
+
+Together these fixes ensure app zygote creation never crashes on a
+missing UID range, and that once created, the app zygote's seccomp
+filter and its children's assigned gids are always sourced from the
+same UID pool regardless of UidTransitionPolicy's init state.
+
+Bug: 434521 (Chrome and other app-zygote-hosted services crash with
+    SIGSYS on setresgid, or NPE during app zygote creation)
+Test: Manually launched Chrome, Facebook, Instagram, and Shopee
+    repeatedly on Marble CNB, including with UidTransitionPolicy forced
+    into its null-init fallback path; confirmed no more NPEs during app
+    zygote creation, no SIGSYS/setresgid crashes in logcat, and all
+    app-zygote-hosted sandboxed renderer/service processes attach
+    successfully.
+
+[gts7fewifi: Cherry-picked from crDroid android_frameworks_base 17.0
+ 780d128597ea (author Joey, Evolution X). Only the first part is kept: the
+ app zygote path allocates its isolated UID range with
+ getOrCreateIsolatedUidRangeLocked() and fails the start cleanly if none
+ is left. This fixes the NullPointerException at uidRange.mFirstUid seen
+ after Chrome's native child zygote died (zygote_next EBADF, known issue
+ 44). The pool-selection change for the safesetid UID policy was dropped:
+ UidTransitionPolicy.isEnabled() needs CONFIG_SECURITY_SAFESETID, which
+ the 5.4 kernel of this device does not have (lsm = capability,selinux),
+ so that hunk never runs here and would only add rebase conflicts.]
+
+Change-Id: I322f33287beabd79e146cab15abf421d94d3e7d6
+Signed-off-by: Pranav Vashi <neobuddy89@gmail.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../core/java/com/android/server/am/ProcessList.java  | 11 ++++++++++-
+ 1 file changed, 10 insertions(+), 1 deletion(-)
+
+diff --git a/services/core/java/com/android/server/am/ProcessList.java b/services/core/java/com/android/server/am/ProcessList.java
+index d8e2cfaae067..a67241aec580 100644
+--- a/services/core/java/com/android/server/am/ProcessList.java
++++ b/services/core/java/com/android/server/am/ProcessList.java
+@@ -2409,8 +2409,13 @@ public final class ProcessList extends ProcessListInternal
+                     getUidTransitionPolicy().disallowAllUidTransitionsFrom(uid);
+                 } else {
+                     final IsolatedUidRange uidRange =
+-                        mAppIsolatedUidRangeAllocator.getIsolatedUidRangeLocked(
++                        mAppIsolatedUidRangeAllocator.getOrCreateIsolatedUidRangeLocked(
+                                 app.info.processName, app.getHostingRecord().getDefiningUid());
++                    if (uidRange == null) {
++                        Slog.w(TAG_PROCESSES, "Unable to allocate isolated UID range for app "
++                                + "zygote: " + app.info.processName);
++                        return null;
++                    }
+                     // Create the app-zygote and provide it with the UID-range it's allowed
+                     // to setresuid/setresgid to.
+                     firstUid = UserHandle.getUid(userId, uidRange.mFirstUid);
+@@ -2642,6 +2647,10 @@ public final class ProcessList extends ProcessListInternal
+                         new String[]{PROC_START_SEQ_IDENT + app.getStartSeq()});
+             } else if (hostingRecord.usesAppZygote()) {
+                 final AppZygote appZygote = createAppZygoteForProcessIfNeeded(app);
++                if (appZygote == null) {
++                    throw new RuntimeException("Unable to create app zygote for "
++                            + app.processName);
++                }
+ 
+                 if (Flags.useSafesetidUidPolicy2()
+                         && UidTransitionPolicy.isEnabled()

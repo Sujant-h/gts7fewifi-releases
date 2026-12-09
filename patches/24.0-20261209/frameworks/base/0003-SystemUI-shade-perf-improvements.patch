@@ -1,0 +1,57 @@
+From cb24a07a3d9c571dfe5ade9e3d61b37ccbb4f5a8 Mon Sep 17 00:00:00 2001
+From: Dmitrii <bankersenator@gmail.com>
+Date: Sat, 28 Nov 2026 13:54:00 +0000
+Subject: [PATCH 3/3] SystemUI: shade perf improvements
+
+Signed-off-by: Pranav Vashi <neobuddy89@gmail.com>
+---
+ .../systemui/qs/footer/ui/compose/FooterActions.kt  |  4 +++-
+ .../systemui/shade/ui/composable/ShadeHeader.kt     | 13 +++++--------
+ 2 files changed, 8 insertions(+), 9 deletions(-)
+
+diff --git a/packages/SystemUI/compose/features/src/com/android/systemui/qs/footer/ui/compose/FooterActions.kt b/packages/SystemUI/compose/features/src/com/android/systemui/qs/footer/ui/compose/FooterActions.kt
+index f6bf90e80715..bce011938332 100644
+--- a/packages/SystemUI/compose/features/src/com/android/systemui/qs/footer/ui/compose/FooterActions.kt
++++ b/packages/SystemUI/compose/features/src/com/android/systemui/qs/footer/ui/compose/FooterActions.kt
+@@ -403,7 +403,9 @@ private fun FooterIcon(icon: Icon, modifier: Modifier = Modifier, tint: Color) {
+     val contentDescription = icon.contentDescription?.load()
+     when (icon) {
+         is Icon.Loaded -> {
+-            Icon(icon.drawable.toBitmap().asImageBitmap(), contentDescription, modifier, tint)
++            // Rasterizing the drawable on every recomposition is costly while the shade moves.
++            val imageBitmap = remember(icon.drawable) { icon.drawable.toBitmap().asImageBitmap() }
++            Icon(imageBitmap, contentDescription, modifier, tint)
+         }
+         is Icon.Resource -> Icon(painterResource(icon.resId), contentDescription, modifier, tint)
+     }
+diff --git a/packages/SystemUI/compose/features/src/com/android/systemui/shade/ui/composable/ShadeHeader.kt b/packages/SystemUI/compose/features/src/com/android/systemui/shade/ui/composable/ShadeHeader.kt
+index fa73ce5783c5..a0c521219b53 100644
+--- a/packages/SystemUI/compose/features/src/com/android/systemui/shade/ui/composable/ShadeHeader.kt
++++ b/packages/SystemUI/compose/features/src/com/android/systemui/shade/ui/composable/ShadeHeader.kt
+@@ -592,6 +592,10 @@ private fun ContentScope.Clock(
+     textColor: Color? = null,
+ ) {
+     val layoutDirection = LocalLayoutDirection.current
++    val clockOrigin =
++        remember(layoutDirection) {
++            TransformOrigin(if (layoutDirection == LayoutDirection.Ltr) 0f else 1f, 0.5f)
++        }
+ 
+     ElementWithValues(
+         key = ShadeHeader.Elements.Clock,
+@@ -647,14 +651,7 @@ private fun ContentScope.Clock(
+                         .graphicsLayer {
+                             scaleX = animatedScale
+                             scaleY = animatedScale
+-                            transformOrigin =
+-                                TransformOrigin(
+-                                    when (layoutDirection) {
+-                                        LayoutDirection.Ltr -> 0f
+-                                        LayoutDirection.Rtl -> 1f
+-                                    },
+-                                    0.5f,
+-                                )
++                            transformOrigin = clockOrigin
+                         }
+                         .thenIf(onClick != null) { Modifier.clickable { onClick?.invoke() } },
+             )

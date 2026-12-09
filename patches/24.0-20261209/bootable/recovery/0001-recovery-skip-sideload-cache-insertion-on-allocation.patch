@@ -1,0 +1,31 @@
+From 22a0204cef46ac165a46f7cc4fbe2015bdb9ab88 Mon Sep 17 00:00:00 2001
+From: Codex <codex@openai.com>
+Date: Sun, 29 Nov 2026 22:25:55 +0100
+Subject: [PATCH] recovery: skip sideload cache insertion on allocation failure
+
+Keep serving the verified current block when allocating its optional cached copy fails.
+---
+ fuse_sideload/fuse_sideload.cpp | 10 ++++++++--
+ 1 file changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/fuse_sideload/fuse_sideload.cpp b/fuse_sideload/fuse_sideload.cpp
+index 2e8576e..003f34b 100644
+--- a/fuse_sideload/fuse_sideload.cpp
++++ b/fuse_sideload/fuse_sideload.cpp
+@@ -160,8 +160,14 @@ static void block_cache_enter(struct fuse_data* fd, uint32_t block) {
+     }
+   }
+ 
+-  fd->block_cache[block] = (uint8_t*)malloc(fd->block_size);
+-  memcpy(fd->block_cache[block], fd->block_data, fd->block_size);
++  auto* cached = static_cast<uint8_t*>(malloc(fd->block_size));
++  if (cached == nullptr) {
++    // The block is already available in block_data. Caching is optional.
++    return;
++  }
++
++  memcpy(cached, fd->block_data, fd->block_size);
++  fd->block_cache[block] = cached;
+ 
+   fd->block_cache_size++;
+ }

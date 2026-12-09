@@ -1,0 +1,134 @@
+From e202e53081831c2993dd8b0716d1f944b3f20e77 Mon Sep 17 00:00:00 2001
+From: Sujanth Laurin Suthaharan <sujanth.suthaharan@hm.edu>
+Date: Fri, 27 Nov 2026 01:17:17 +0100
+Subject: [PATCH] ButtonSettings: Add three fingers swipe action
+
+List preference for LineageSettings.System.KEY_THREE_FINGERS_SWIPE_ACTION
+in a new "Multi-finger gestures" category, same action list as the edge
+long swipe. Default is "No action".
+
+Needs the frameworks/base listener ("policy: Add three fingers swipe
+action") and lineage-sdk ("Add three fingers swipe actions [1/3]").
+UI counterpart of crdroidandroid/android_packages_apps_crDroidSettings
+96c62070 "Add three fingers swipe actions [3/3]", written for LineageParts.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_017FCE49pYrSEdRUakUBhVEH
+Change-Id: Icf4f8bbdb21df012ec5f49b7294dfcd26c24d7c3
+---
+ res/values-de/three_fingers_strings.xml           |  8 ++++++++
+ res/values/three_fingers_strings.xml              |  9 +++++++++
+ res/xml/button_settings.xml                       | 14 ++++++++++++++
+ .../lineageparts/input/ButtonSettings.java        | 15 +++++++++++++++
+ 4 files changed, 46 insertions(+)
+ create mode 100644 res/values-de/three_fingers_strings.xml
+ create mode 100644 res/values/three_fingers_strings.xml
+
+diff --git a/res/values-de/three_fingers_strings.xml b/res/values-de/three_fingers_strings.xml
+new file mode 100644
+index 0000000..f1c5987
+--- /dev/null
++++ b/res/values-de/three_fingers_strings.xml
+@@ -0,0 +1,8 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++     SPDX-License-Identifier: Apache-2.0
++-->
++<resources>
++    <string name="multi_finger_gestures_category">Mehrfinger-Gesten</string>
++    <string name="three_fingers_swipe_title">Mit drei Fingern nach unten wischen</string>
++</resources>
+diff --git a/res/values/three_fingers_strings.xml b/res/values/three_fingers_strings.xml
+new file mode 100644
+index 0000000..72e9ca4
+--- /dev/null
++++ b/res/values/three_fingers_strings.xml
+@@ -0,0 +1,9 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++     SPDX-License-Identifier: Apache-2.0
++-->
++<resources>
++    <!-- Button settings: multi-finger gestures (three fingers swipe down) -->
++    <string name="multi_finger_gestures_category">Multi-finger gestures</string>
++    <string name="three_fingers_swipe_title">Three fingers swipe down</string>
++</resources>
+diff --git a/res/xml/button_settings.xml b/res/xml/button_settings.xml
+index 72f2b36..9e1abf6 100644
+--- a/res/xml/button_settings.xml
++++ b/res/xml/button_settings.xml
+@@ -80,6 +80,20 @@
+ 
+     </PreferenceCategory>
+ 
++    <PreferenceCategory
++        android:key="multi_finger_gestures_category"
++        android:title="@string/multi_finger_gestures_category" >
++
++        <ListPreference
++            android:key="three_fingers_swipe"
++            android:dialogTitle="@string/three_fingers_swipe_title"
++            android:title="@string/three_fingers_swipe_title"
++            android:entries="@array/hardware_keys_action_entries"
++            android:entryValues="@array/hardware_keys_action_values"
++            android:persistent="false" />
++
++    </PreferenceCategory>
++
+     <PreferenceCategory
+         android:key="power_key"
+         android:title="@string/hardware_keys_power_key_title" >
+diff --git a/src/org/lineageos/lineageparts/input/ButtonSettings.java b/src/org/lineageos/lineageparts/input/ButtonSettings.java
+index 47b6daf..d8f2825 100644
+--- a/src/org/lineageos/lineageparts/input/ButtonSettings.java
++++ b/src/org/lineageos/lineageparts/input/ButtonSettings.java
+@@ -86,6 +86,7 @@ public class ButtonSettings extends SettingsPreferenceFragment
+     private static final String KEY_NAVIGATION_APP_SWITCH_LONG_PRESS =
+             "navigation_app_switch_long_press";
+     private static final String KEY_EDGE_LONG_SWIPE = "navigation_bar_edge_long_swipe";
++    private static final String KEY_THREE_FINGERS_SWIPE = "three_fingers_swipe";
+     private static final String KEY_POWER_END_CALL = "power_end_call";
+     private static final String KEY_HOME_ANSWER_CALL = "home_answer_call";
+     private static final String KEY_VOLUME_MUSIC_CONTROLS = "volbtn_music_controls";
+@@ -128,6 +129,7 @@ public class ButtonSettings extends SettingsPreferenceFragment
+     private ListPreference mNavigationHomeDoubleTapAction;
+     private ListPreference mNavigationAppSwitchLongPressAction;
+     private ListPreference mEdgeLongSwipeAction;
++    private ListPreference mThreeFingersSwipeAction;
+     private SwitchPreferenceCompat mPowerEndCall;
+     private SwitchPreferenceCompat mHomeAnswerCall;
+     private ListPreference mTorchLongPressPowerTimeout;
+@@ -247,6 +249,12 @@ public class ButtonSettings extends SettingsPreferenceFragment
+         // Edge long swipe gesture
+         mEdgeLongSwipeAction = initList(KEY_EDGE_LONG_SWIPE, edgeLongSwipeAction);
+ 
++        // Three fingers swipe down gesture
++        mThreeFingersSwipeAction = initList(KEY_THREE_FINGERS_SWIPE,
++                Action.fromSettings(resolver,
++                        LineageSettings.System.KEY_THREE_FINGERS_SWIPE_ACTION,
++                        Action.NOTHING));
++
+         // Hardware key disabler
+         if (isKeyDisablerSupported(getActivity())) {
+             // Remove keys that can be provided by the navbar
+@@ -527,6 +535,9 @@ public class ButtonSettings extends SettingsPreferenceFragment
+ 
+         mEdgeLongSwipeAction.setEntries(actionEntries);
+         mEdgeLongSwipeAction.setEntryValues(actionValues);
++
++        mThreeFingersSwipeAction.setEntries(actionEntries);
++        mThreeFingersSwipeAction.setEntryValues(actionValues);
+     }
+ 
+     @Override
+@@ -635,6 +646,10 @@ public class ButtonSettings extends SettingsPreferenceFragment
+             handleListChange(mEdgeLongSwipeAction, newValue,
+                     LineageSettings.System.KEY_EDGE_LONG_SWIPE_ACTION);
+             return true;
++        } else if (preference == mThreeFingersSwipeAction) {
++            handleListChange(mThreeFingersSwipeAction, newValue,
++                    LineageSettings.System.KEY_THREE_FINGERS_SWIPE_ACTION);
++            return true;
+         } else if (preference == mSwapCapacitiveKeys) {
+             mHardware.set(LineageHardwareManager.FEATURE_KEY_SWAP, (Boolean) newValue);
+             return true;

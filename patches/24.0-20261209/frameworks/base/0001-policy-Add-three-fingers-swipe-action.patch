@@ -1,0 +1,516 @@
+From fa83856c9ac6417dc6db35d1a547a62d2dbf2213 Mon Sep 17 00:00:00 2001
+From: Sujanth Laurin Suthaharan <sujanth.suthaharan@hm.edu>
+Date: Fri, 27 Nov 2026 01:16:24 +0100
+Subject: [PATCH] policy: Add three fingers swipe action
+
+Swiping down with three fingers runs a configurable key action
+(LineageSettings.System.KEY_THREE_FINGERS_SWIPE_ACTION, e.g. SCREENSHOT
+or PARTIAL_SCREENSHOT). Off by default (Action.NOTHING).
+
+Detection runs in system_server on its own thread through a gesture
+monitor (spy window), the same mechanism SystemUI uses for the back
+gesture. No code runs in app processes and no per-event IPC is needed.
+
+Differences to the crDroid implementation this is based on:
+- Pointers are pilfered only after all three fingers moved down by more
+  than the touch slop. Upward or sideways movement, a fourth finger or a
+  lifted finger leaves the touches to the app, so three-finger gestures
+  in apps keep working.
+  The fingers have to move together: if one finger is more than three
+  touch slops down while another has not passed the slop, the gesture is
+  given up instead of pilfering late in the middle of an app interaction.
+- Only TOOL_TYPE_FINGER contacts start the gesture (no stylus or palm).
+- The action goes through canPerformKeyAction() like hardware keys.
+- The listener is enabled outside mLock and only posts to its own
+  thread (avoids the PWM/WM lock inversion fixed in crDroid f3a55bc0b1b3).
+
+Based on crdroidandroid/android_frameworks_base 17.0:
+  bf3b72e9a6f3 Add three fingers swipe actions [2/3] (Pranav Vashi,
+               listener by Henrique Silva, PixelExperience)
+  a9a19faae164 ThreeFingersSwipe: Use gesture monitor and pilferPointers
+  158143abff21 ThreeFingersSwipe: Harden gesture monitor lifecycle
+  f3a55bc0b1b3 PhoneWindowManager: Fix deadlock when toggling three
+               fingers swipe / ANBI
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_017FCE49pYrSEdRUakUBhVEH
+Change-Id: Ia977d2c4ba8db195ea7f3f4ce16e7bfa83a3af0b
+---
+ .../server/policy/PhoneWindowManager.java     |  37 ++
+ .../policy/ThreeFingersSwipeListener.java     | 377 ++++++++++++++++++
+ 2 files changed, 414 insertions(+)
+ create mode 100644 services/core/java/com/android/server/policy/ThreeFingersSwipeListener.java
+
+diff --git a/services/core/java/com/android/server/policy/PhoneWindowManager.java b/services/core/java/com/android/server/policy/PhoneWindowManager.java
+index e17c6ae561d5..7705351c9f54 100644
+--- a/services/core/java/com/android/server/policy/PhoneWindowManager.java
++++ b/services/core/java/com/android/server/policy/PhoneWindowManager.java
+@@ -689,6 +689,10 @@ public class PhoneWindowManager implements WindowManagerPolicy {
+     private Action mAppSwitchPressAction;
+     private Action mAppSwitchLongPressAction;
+     private Action mEdgeLongSwipeAction;
++    // Read when the ThreeFingersSwipeListener reports a swipe (posted to mHandler).
++    private volatile Action mThreeFingersSwipeAction = Action.NOTHING;
++    // Created in systemReady(), read on other threads; setEnabled()/refresh() just post.
++    private volatile ThreeFingersSwipeListener mThreeFingersSwipe;
+ 
+     // support for activating the lock screen while the screen is on
+     private HashSet<Integer> mAllowLockscreenWhenOnDisplays = new HashSet<>();
+@@ -1043,6 +1047,9 @@ public class PhoneWindowManager implements WindowManagerPolicy {
+             resolver.registerContentObserver(LineageSettings.System.getUriFor(
+                     LineageSettings.System.KEY_EDGE_LONG_SWIPE_ACTION), false, this,
+                     UserHandle.USER_ALL);
++            resolver.registerContentObserver(LineageSettings.System.getUriFor(
++                    LineageSettings.System.KEY_THREE_FINGERS_SWIPE_ACTION), false, this,
++                    UserHandle.USER_ALL);
+             resolver.registerContentObserver(LineageSettings.System.getUriFor(
+                     LineageSettings.System.CAMERA_WAKE_SCREEN), false, this,
+                     UserHandle.USER_ALL);
+@@ -2319,6 +2326,20 @@ public class PhoneWindowManager implements WindowManagerPolicy {
+         performKeyAction(action, event, AssistUtils.INVOCATION_TYPE_UNKNOWN);
+     }
+ 
++    /** Runs on mHandler, posted by ThreeFingersSwipeListener. */
++    private void performThreeFingersSwipeAction() {
++        final Action action = mThreeFingersSwipeAction;
++        if (!canPerformKeyAction(action)) {
++            return;
++        }
++        final long now = SystemClock.uptimeMillis();
++        final KeyEvent event = new KeyEvent(now, now, KeyEvent.ACTION_DOWN,
++                KeyEvent.KEYCODE_SYSRQ, 0, 0, KeyCharacterMap.VIRTUAL_KEYBOARD, 0,
++                KeyEvent.FLAG_FROM_SYSTEM, InputDevice.SOURCE_TOUCHSCREEN);
++        performKeyAction(action, event);
++        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS, "Three Fingers Swipe");
++    }
++
+     private void performKeyAction(Action action, KeyEvent event, int assistInvocationType) {
+         switch (action) {
+             case NOTHING:
+@@ -3414,6 +3435,10 @@ public class PhoneWindowManager implements WindowManagerPolicy {
+                 LineageSettings.System.KEY_EDGE_LONG_SWIPE_ACTION,
+                 mEdgeLongSwipeAction);
+ 
++        mThreeFingersSwipeAction = Action.fromSettings(resolver,
++                LineageSettings.System.KEY_THREE_FINGERS_SWIPE_ACTION,
++                Action.NOTHING);
++
+         mShortPressOnWindowBehavior = SHORT_PRESS_WINDOW_NOTHING;
+         if (mPackageManager.hasSystemFeature(FEATURE_PICTURE_IN_PICTURE)) {
+             mShortPressOnWindowBehavior = SHORT_PRESS_WINDOW_PICTURE_IN_PICTURE;
+@@ -3596,6 +3621,11 @@ public class PhoneWindowManager implements WindowManagerPolicy {
+                 updateKidsModeSettings = true;
+             }
+         }
++        if (mThreeFingersSwipe != null) {
++            // Outside mLock on purpose; setEnabled() only posts to the listener thread, which
++            // creates the input monitor (InputManagerService/WM locks) without mLock held.
++            mThreeFingersSwipe.setEnabled(mThreeFingersSwipeAction != Action.NOTHING);
++        }
+         if (updateKidsModeSettings) {
+             updateKidsModeSettings(kidsModeEnabled);
+         }
+@@ -6287,6 +6317,9 @@ public class PhoneWindowManager implements WindowManagerPolicy {
+ 
+         setPendingWakingUpGroup(Display.INVALID_DISPLAY_GROUP);
+         mKeyguardDelegate.onFinishedWakingUp();
++        if (mThreeFingersSwipe != null && mThreeFingersSwipeAction != Action.NOTHING) {
++            mThreeFingersSwipe.refresh();
++        }
+         if (mDisplayFoldController != null) {
+             mDisplayFoldController.finishedWakingUp();
+         }
+@@ -6731,6 +6764,10 @@ public class PhoneWindowManager implements WindowManagerPolicy {
+             mDefaultDisplayPolicy.setDockMode(dockMode);
+         }
+ 
++        // Enabled by the updateSettings() posted below.
++        mThreeFingersSwipe = new ThreeFingersSwipeListener(mContext,
++                () -> mHandler.post(this::performThreeFingersSwipeAction));
++
+         readCameraLensCoverState();
+         updateUiMode();
+         mDefaultDisplayRotation.updateOrientationListener();
+diff --git a/services/core/java/com/android/server/policy/ThreeFingersSwipeListener.java b/services/core/java/com/android/server/policy/ThreeFingersSwipeListener.java
+new file mode 100644
+index 000000000000..fe00531f4191
+--- /dev/null
++++ b/services/core/java/com/android/server/policy/ThreeFingersSwipeListener.java
+@@ -0,0 +1,377 @@
++/*
++ * Copyright (C) 2019 The PixelExperience Project
++ * Copyright (C) 2024-2025 crDroid Android Project
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ *
++ * Modified 2026 for gts7fewifi (LineageOS 24.0): pointers are only pilfered
++ * once all three fingers clearly move down (apps keep their own three-finger
++ * gestures), and only finger contacts count (no stylus, no palm).
++ */
++
++package com.android.server.policy;
++
++import android.content.Context;
++import android.hardware.display.DisplayManager;
++import android.hardware.input.InputManager;
++import android.os.Handler;
++import android.os.Process;
++import android.util.DisplayMetrics;
++import android.util.Slog;
++import android.view.Display;
++import android.view.InputDevice;
++import android.view.InputEvent;
++import android.view.InputEventReceiver;
++import android.view.InputMonitor;
++import android.view.MotionEvent;
++
++import com.android.server.ServiceThread;
++
++/**
++ * Detects a three fingers swipe down on the default display.
++ *
++ * <p>Runs on its own thread and watches touches through a gesture monitor (a spy window
++ * owned by InputManagerService), so apps are not involved. While three fingers are merely
++ * down, apps still receive the touches. Only when all three fingers have moved down by more
++ * than the touch slop are the pointers pilfered (apps get ACTION_CANCEL). Upward or
++ * sideways movement first, a fourth finger or a lifted finger leaves the gesture to the app.
++ */
++public class ThreeFingersSwipeListener {
++    private static final String TAG = "ThreeFingersSwipeListener";
++    private static final String MONITOR_NAME = "three-fingers-swipe";
++
++    /** Waiting for the third finger. */
++    private static final int STATE_NONE = 0;
++    /** Three fingers down, apps still get the events. */
++    private static final int STATE_CANDIDATE = 1;
++    /** Three fingers moving down, pointers pilfered from apps. */
++    private static final int STATE_PILFERED = 2;
++    /** Triggered or rejected; wait for the next ACTION_DOWN. */
++    private static final int STATE_DONE = 3;
++
++    private static final int MAX_CREATE_ATTEMPTS = 5;
++    private static final long CREATE_RETRY_DELAY_MS = 1000;
++    /** All three fingers have to land within this time after the first one. */
++    private static final long MAX_POINTER_DOWN_DELAY_MS = 500;
++    /** Excluded zone at the bottom edge (navigation gestures), in dp. */
++    private static final float BOTTOM_EXCLUSION_DP = 50f;
++    /** Summed downward travel of the three fingers needed to trigger, in dp. */
++    private static final float TRIGGER_DISTANCE_DP = 3 * 50f;
++    /** Maximum vertical spread of the three fingers at the start, in dp. */
++    private static final float MAX_START_SPREAD_DP = 150f;
++    /**
++     * Before pilfering: if one finger moved down more than this many touch slops while another
++     * one has not passed the slop yet, the fingers do not move together (e.g. two fingers scroll,
++     * the third rests). Give up instead of pilfering late in the middle of an app interaction.
++     */
++    private static final float MAX_UNCOORDINATED_SLOPS = 3f;
++
++    private final Context mContext;
++    private final Callbacks mCallbacks;
++    private final Handler mHandler;
++    private final DisplayManager mDisplayManager;
++    private final Runnable mCreateMonitorRunnable = this::createMonitor;
++    private final float mTouchSlopDp;
++
++    private final float[] mInitMotionX = new float[3];
++    private final float[] mInitMotionY = new float[3];
++    private final int[] mPointerIds = new int[3];
++
++    private float mDensity;
++    private float mBottomExclusion;
++    private float mTriggerDistance;
++    private float mTouchSlop;
++    private int mScreenHeight;
++    private int mScreenWidth;
++    private int mState = STATE_NONE;
++
++    private boolean mEnabled;
++    private int mCreateAttempts;
++    private InputMonitor mInputMonitor;
++    private InputEventReceiver mInputEventReceiver;
++    private boolean mDisplayListenerRegistered;
++
++    private final DisplayManager.DisplayListener mDisplayListener =
++            new DisplayManager.DisplayListener() {
++        @Override
++        public void onDisplayAdded(int displayId) {}
++
++        @Override
++        public void onDisplayRemoved(int displayId) {}
++
++        @Override
++        public void onDisplayChanged(int displayId) {
++            if (displayId == Display.DEFAULT_DISPLAY) {
++                updateDisplayMetrics();
++            }
++        }
++    };
++
++    public ThreeFingersSwipeListener(Context context, Callbacks callbacks) {
++        mCallbacks = callbacks;
++        mContext = context;
++        mDisplayManager = context.getSystemService(DisplayManager.class);
++        final DisplayMetrics metrics = mContext.getResources().getDisplayMetrics();
++        mTouchSlopDp = mContext.getResources().getDimension(
++                com.android.internal.R.dimen.config_viewConfigurationTouchSlop) / metrics.density;
++        setMetrics(metrics);
++        ServiceThread thread = new ServiceThread(TAG,
++                Process.THREAD_PRIORITY_DISPLAY, false /* allowIo */);
++        thread.start();
++        mHandler = new Handler(thread.getLooper());
++    }
++
++    /** Creates or removes the input monitor. Safe to call from any thread and lock. */
++    public void setEnabled(boolean enabled) {
++        mHandler.post(() -> setEnabledInternal(enabled));
++    }
++
++    /**
++     * Recreates the input monitor. InputManagerService can drop a monitor (broken channel)
++     * without telling its owner; called on wake up so the gesture heals itself.
++     */
++    public void refresh() {
++        mHandler.post(this::refreshInternal);
++    }
++
++    private void setEnabledInternal(boolean enabled) {
++        if (mEnabled == enabled) {
++            return;
++        }
++        mEnabled = enabled;
++        mHandler.removeCallbacks(mCreateMonitorRunnable);
++        mCreateAttempts = 0;
++        mState = STATE_NONE;
++        if (enabled) {
++            registerDisplayListener();
++            createMonitor();
++        } else {
++            unregisterDisplayListener();
++            disposeMonitor();
++            Slog.i(TAG, "Input monitor disposed");
++        }
++    }
++
++    private void refreshInternal() {
++        if (!mEnabled) {
++            return;
++        }
++        mHandler.removeCallbacks(mCreateMonitorRunnable);
++        mCreateAttempts = 0;
++        mState = STATE_NONE;
++        disposeMonitor();
++        createMonitor();
++    }
++
++    private void createMonitor() {
++        if (!mEnabled || mInputMonitor != null) {
++            return;
++        }
++        try {
++            updateDisplayMetrics();
++            mInputMonitor = mContext.getSystemService(InputManager.class)
++                    .monitorGestureInput(MONITOR_NAME, Display.DEFAULT_DISPLAY);
++            mInputEventReceiver = new InputEventReceiver(
++                    mInputMonitor.getInputChannel(), mHandler.getLooper()) {
++                @Override
++                public void onInputEvent(InputEvent event) {
++                    try {
++                        if (event instanceof MotionEvent
++                                && event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN)) {
++                            onPointerEvent((MotionEvent) event);
++                        }
++                    } finally {
++                        finishInputEvent(event, false /* handled */);
++                    }
++                }
++            };
++            if (mCreateAttempts > 0) {
++                Slog.i(TAG, "Input monitor created after " + mCreateAttempts + " retries");
++            }
++            mCreateAttempts = 0;
++        } catch (Exception e) {
++            disposeMonitor();
++            if (++mCreateAttempts < MAX_CREATE_ATTEMPTS) {
++                Slog.w(TAG, "Failed to create input monitor (attempt " + mCreateAttempts
++                        + "), retrying", e);
++                mHandler.postDelayed(mCreateMonitorRunnable,
++                        CREATE_RETRY_DELAY_MS * mCreateAttempts);
++            } else {
++                Slog.e(TAG, "Failed to create input monitor, giving up until next wake up", e);
++            }
++        }
++    }
++
++    private void disposeMonitor() {
++        if (mInputEventReceiver != null) {
++            mInputEventReceiver.dispose();
++            mInputEventReceiver = null;
++        }
++        if (mInputMonitor != null) {
++            mInputMonitor.dispose();
++            mInputMonitor = null;
++        }
++    }
++
++    private void registerDisplayListener() {
++        if (mDisplayListenerRegistered || mDisplayManager == null) {
++            return;
++        }
++        mDisplayManager.registerDisplayListener(mDisplayListener, mHandler,
++                DisplayManager.EVENT_TYPE_DISPLAY_CHANGED);
++        mDisplayListenerRegistered = true;
++    }
++
++    private void unregisterDisplayListener() {
++        if (!mDisplayListenerRegistered) {
++            return;
++        }
++        mDisplayManager.unregisterDisplayListener(mDisplayListener);
++        mDisplayListenerRegistered = false;
++    }
++
++    private void updateDisplayMetrics() {
++        final Display display = mDisplayManager != null
++                ? mDisplayManager.getDisplay(Display.DEFAULT_DISPLAY) : null;
++        if (display == null) {
++            return;
++        }
++        final DisplayMetrics metrics = new DisplayMetrics();
++        display.getRealMetrics(metrics);
++        setMetrics(metrics);
++    }
++
++    private void setMetrics(DisplayMetrics metrics) {
++        mDensity = metrics.density;
++        mBottomExclusion = BOTTOM_EXCLUSION_DP * mDensity;
++        mTriggerDistance = TRIGGER_DISTANCE_DP * mDensity;
++        mTouchSlop = mTouchSlopDp * mDensity;
++        mScreenHeight = metrics.heightPixels;
++        mScreenWidth = metrics.widthPixels;
++    }
++
++    private void onPointerEvent(MotionEvent event) {
++        final int action = event.getActionMasked();
++        if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_UP
++                || action == MotionEvent.ACTION_CANCEL) {
++            mState = STATE_NONE;
++            return;
++        }
++        if (mState == STATE_DONE) {
++            return;
++        }
++        if (mState == STATE_NONE) {
++            if (event.getPointerCount() < 3) {
++                return;
++            }
++            if (action == MotionEvent.ACTION_POINTER_DOWN && event.getPointerCount() == 3
++                    && checkIsStartThreeGesture(event)) {
++                for (int i = 0; i < 3; i++) {
++                    mPointerIds[i] = event.getPointerId(i);
++                    mInitMotionX[i] = event.getX(i);
++                    mInitMotionY[i] = event.getY(i);
++                }
++                mState = STATE_CANDIDATE;
++            } else {
++                mState = STATE_DONE;
++            }
++            return;
++        }
++
++        // STATE_CANDIDATE or STATE_PILFERED: exactly the same three fingers must stay down.
++        if (event.getPointerCount() != 3 || action == MotionEvent.ACTION_POINTER_UP
++                || action == MotionEvent.ACTION_POINTER_DOWN) {
++            mState = STATE_DONE;
++            return;
++        }
++        if (action != MotionEvent.ACTION_MOVE) {
++            return;
++        }
++
++        float distance = 0f;
++        float maxDy = 0f;
++        boolean allMovedDown = true;
++        for (int i = 0; i < 3; i++) {
++            final int index = event.findPointerIndex(mPointerIds[i]);
++            if (index < 0) {
++                mState = STATE_DONE;
++                return;
++            }
++            final float dx = Math.abs(event.getX(index) - mInitMotionX[i]);
++            final float dy = event.getY(index) - mInitMotionY[i];
++            if (mState == STATE_CANDIDATE
++                    && (dy < -mTouchSlop || (dx > mTouchSlop && dx > dy))) {
++                // Upward or mostly sideways: not ours, leave it to the app.
++                mState = STATE_DONE;
++                return;
++            }
++            if (dy <= mTouchSlop) {
++                allMovedDown = false;
++            }
++            maxDy = Math.max(maxDy, dy);
++            distance += dy;
++        }
++
++        if (mState == STATE_CANDIDATE) {
++            if (!allMovedDown) {
++                if (maxDy > MAX_UNCOORDINATED_SLOPS * mTouchSlop) {
++                    mState = STATE_DONE;
++                }
++                return;
++            }
++            mState = STATE_PILFERED;
++            if (mInputMonitor != null) {
++                mInputMonitor.pilferPointers();
++            }
++        }
++        if (distance >= mTriggerDistance) {
++            mState = STATE_DONE;
++            Slog.i(TAG, "Three fingers swipe detected");
++            mCallbacks.onSwipeThreeFingers();
++        }
++    }
++
++    private boolean checkIsStartThreeGesture(MotionEvent event) {
++        if (event.getEventTime() - event.getDownTime() > MAX_POINTER_DOWN_DELAY_MS) {
++            return false;
++        }
++        float minX = Float.MAX_VALUE;
++        float maxX = -Float.MAX_VALUE;
++        float minY = Float.MAX_VALUE;
++        float maxY = -Float.MAX_VALUE;
++        for (int i = 0; i < event.getPointerCount(); i++) {
++            if (event.getToolType(i) != MotionEvent.TOOL_TYPE_FINGER) {
++                // Stylus, eraser or palm contacts never start the gesture.
++                return false;
++            }
++            final float x = event.getX(i);
++            final float y = event.getY(i);
++            if (y > mScreenHeight - mBottomExclusion) {
++                return false;
++            }
++            maxX = Math.max(maxX, x);
++            minX = Math.min(minX, x);
++            maxY = Math.max(maxY, y);
++            minY = Math.min(minY, y);
++        }
++        if (maxY - minY > MAX_START_SPREAD_DP * mDensity) {
++            return false;
++        }
++        return maxX - minX <= Math.min(mScreenWidth, mScreenHeight);
++    }
++
++    interface Callbacks {
++        /** Called on the listener thread; implementations should post to their own handler. */
++        void onSwipeThreeFingers();
++    }
++}

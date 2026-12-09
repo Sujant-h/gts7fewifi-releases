@@ -1,0 +1,20 @@
+{
+  "from_version": "24.0-20261126",
+  "from_datetime": 1795652205,
+  "from_filename": "lineage-24.0-20261126-UNOFFICIAL-gts7fewifi-microg.zip",
+  "from_sha256": "9b7b06278f92c1b686aa6f3ee29fdef4e3696aac5b112a705a5990bf3c9f52e9",
+  "to_version": "24.0-20261209",
+  "to_datetime": 1796801462,
+  "filename": "lineage-24.0-20261209-UNOFFICIAL-gts7fewifi-microg.zip",
+  "sha256": "43e9517def37507fb7966cc20103628178ba86f1a3dcf3b501d6557d2137b1cd",
+  "result": "PASS",
+  "method": "static",
+  "device": "gts7fewifi",
+  "variant": "microg",
+  "fehler": 0,
+  "pruefen": 2,
+  "pruefen_zeilen": [
+    "fstab.qcom /data: mount ['fsync_mode=nobarrier'] -> ['fsync_mode=posix'], fs_mgr [] -> [] (nur Mount-Optionen)",
+    "entfernt: product/priv-app/FDroidPrivilegedExtension/FDroidPrivilegedExtension.apk"
+  ]
+}

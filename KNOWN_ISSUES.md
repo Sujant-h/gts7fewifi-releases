@@ -1,6 +1,13 @@
 # Known issues
 
-Status for 24.0-20261126. Reports with logs (`adb logcat -d`, time of the problem) are welcome as issues.
+Status for 24.0-20261209. Reports with logs (`adb logcat -d`, time of the problem) are welcome as issues.
+
+## 24.0-20261126 (fixed in 24.0-20261209)
+
+- **Apps hang on their start screen for about 60 seconds** after Chrome's or WebView's native app zygote died
+  (touch has no effect meanwhile).
+- **Charging control lets the battery discharge** while the charger is connected instead of holding the limit.
+- The factory speaker calibration is not applied.
 
 ## 24.0-20261125 (fixed in 24.0-20261126)
 
@@ -25,12 +32,15 @@ Status for 24.0-20261126. Reports with logs (`adb logcat -d`, time of the proble
 ## System
 
 - **Colors look washed out after turning the screen on**, for about 20 s up to minutes; turning the screen off
-  and on again fixes it. Seen once, cause under investigation (the HDR and wide color settings match the Samsung
-  stock firmware of this tablet, so they are not the cause on their own).
+  and on again fixes it. 24.0-20261209 contains the fix for the most likely cause (the panel got no hardware reset
+  when waking with double-tap-to-wake enabled); under observation until it has not come back for a while.
 - **SystemUI restarts** occasionally in desktop mode or when opening Recents (WM Shell exceptions in framework
   code, not device specific). Observed twice on one day; under observation.
 - **`factory.ssc` tombstones** (`SIGABRT`) appear in the logs from time to time. It is a closed-source Samsung
   sensor calibration service; sensors keep working. Harmless.
+- **Thermal HAL tombstones** (`vendor.samsung.hardware.thermal@1.0-service`, `SIGABRT` "Failed HIDL return status
+  not checked") appear occasionally; seen so far during long load tests. It is a closed-source Samsung service; no
+  throttling or app crashes were observed with it.
 - dmesg: `sysfs: cannot create duplicate filename '//wifi'` at boot. Harmless.
 - **Updates never replace the recovery**, and the Updater option **"Update recovery" does nothing**. The ZIP only
   flashes boot, dtbo and vendor_boot (as on other LineageOS devices without A/B slots), and the service behind the

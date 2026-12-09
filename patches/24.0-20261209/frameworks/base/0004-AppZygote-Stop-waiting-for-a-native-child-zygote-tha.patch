@@ -1,0 +1,277 @@
+From fc5747a9080e128186a6175b7f0ce59d434f29fb Mon Sep 17 00:00:00 2001
+From: Sujanth Laurin Suthaharan <sujanth.suthaharan@hm.edu>
+Date: Mon, 7 Dec 2026 14:56:30 +0100
+Subject: [PATCH 4/4] AppZygote: Stop waiting for a native child zygote that
+ has exited
+
+The process start thread of system_server serializes all app starts.
+When the child zygote of a native app zygote exits during startup, for
+example zygote_next failing to reinitialize as a subspecies, the thread
+keeps retrying the connection for ZYGOTE_CONNECT_TIMEOUT_MS (60 s).
+Every app start waits behind it, so a resumed app shows only its splash
+screen and touches go nowhere. Observed twice in a row on a tablet,
+with 66.6 s per wait because the time-out counted retries.
+
+For the native app zygote, pass the child's PID to the wait. Every
+100 ms, read the first 64 bytes of /proc/<pid>/stat and give up when
+the process is a zombie or when open() fails with ENOENT or ESRCH. Any
+other error (EACCES, EMFILE, ...) or an unexpected format counts as
+alive, so the wait goes on as before. The wait returns whether it
+connected, timed out or saw the child exit. On an exit AppZygote keeps
+the child and marks it dead: ChildZygoteProcess.isDead() would take an
+unreaped zombie with the right UID for alive, and startProcess() would
+then skip its existing retry with a fresh child zygote. The next start
+on the dead socket fails with an IOException, which NativeZygoteProcess
+turns into the RuntimeException that startProcess() retries on.
+
+The managed (Java) app zygote path is unchanged: there a failed preload
+already stops the child zygote, and the reported failure was in the
+native path only.
+
+For all callers of the shared wait (also the managed app zygote,
+WebViewZygote and ZygoteInit), the retry loop now ends at a deadline
+on elapsedRealtime() instead of after a retry count, which did not
+account for the time spent connecting, and the retry warning is logged
+once per second instead of every 5 ms: a single 60 s wait wrote about
+12000 lines. The deadline bounds the retries only: a single connection
+attempt can still block as before, and one that succeeds after the
+deadline counts as connected. The native probe socket is now closed
+after a failed attempt too instead of being left to the finalizer.
+
+Test: javac against the built framework.jar.
+Test: host harness with the unchanged wait and exit check: live child
+      with a late socket, EACCES/EMFILE/EIO, ENOENT/ESRCH, reaped and
+      zombie child, death during the wait, deadline with slow connect,
+      success after the deadline, log and exit check rate, probe
+      sockets closed after refused attempts
+      (gts7fe-build scripts/tests/zygote-wait.sh).
+Change-Id: I7e590cd2aa5ef6e79e29f4f4b4a3e6df669280f5
+---
+ core/java/android/os/AppZygote.java          |  12 +-
+ core/java/android/os/ChildZygoteProcess.java |   8 ++
+ core/java/android/os/ZygoteProcess.java      | 131 +++++++++++++++++--
+ 3 files changed, 136 insertions(+), 15 deletions(-)
+
+diff --git a/core/java/android/os/AppZygote.java b/core/java/android/os/AppZygote.java
+index 423ac0a192b8..0dd252650179 100644
+--- a/core/java/android/os/AppZygote.java
++++ b/core/java/android/os/AppZygote.java
+@@ -240,8 +240,16 @@ public class AppZygote {
+                     mAppInfo);
+ 
+             if (mIsNativeService) {
+-                ZygoteProcess.waitForConnectionToNativeZygote(
+-                        mZygote.getZygoteProcess().getPrimarySocketAddress());
++                // Pass the PID so the wait ends as soon as the child zygote exits.  Otherwise a
++                // child zygote that dies during startup blocks all app starts for the full
++                // time-out.  Keep the exited child and mark it dead: isDead() would take an
++                // unreaped zombie with the right UID for alive, and startProcess() would then
++                // skip its retry with a fresh child zygote.
++                if (ZygoteProcess.waitForConnectionToNativeZygote(
++                        mZygote.getZygoteProcess().getPrimarySocketAddress(), mZygote.getPid())
++                        == ZygoteProcess.CHILD_EXITED) {
++                    mZygote.markDead();
++                }
+             } else {
+                 ZygoteProcess.waitForConnectionToZygote(
+                         mZygote.getZygoteProcess().getPrimarySocketAddress());
+diff --git a/core/java/android/os/ChildZygoteProcess.java b/core/java/android/os/ChildZygoteProcess.java
+index 3f91041a1b15..9bf431c55615 100644
+--- a/core/java/android/os/ChildZygoteProcess.java
++++ b/core/java/android/os/ChildZygoteProcess.java
+@@ -95,6 +95,14 @@ public class ChildZygoteProcess {
+         return mPid;
+     }
+ 
++    /**
++     * Record that the child-zygote process has exited, for example when it was seen as a zombie
++     * that its parent has not reaped yet.  {@link #isDead()} returns true from now on.
++     */
++    void markDead() {
++        mDead.set(true);
++    }
++
+     /**
+      * Check if child-zygote process is dead
+      */
+diff --git a/core/java/android/os/ZygoteProcess.java b/core/java/android/os/ZygoteProcess.java
+index 7d4f78b7fb12..433dd19c2574 100644
+--- a/core/java/android/os/ZygoteProcess.java
++++ b/core/java/android/os/ZygoteProcess.java
+@@ -25,6 +25,9 @@ import android.compat.annotation.UnsupportedAppUsage;
+ import android.content.pm.ApplicationInfo;
+ import android.net.LocalSocket;
+ import android.net.LocalSocketAddress;
++import android.system.ErrnoException;
++import android.system.Os;
++import android.system.OsConstants;
+ import android.util.Log;
+ import android.util.Pair;
+ import android.util.Slog;
+@@ -33,8 +36,11 @@ import com.android.internal.annotations.GuardedBy;
+ import com.android.internal.os.Zygote;
+ import com.android.internal.os.ZygoteConfig;
+ 
++import libcore.io.IoUtils;
++
+ import java.io.BufferedWriter;
+ import java.io.DataInputStream;
++import java.io.FileDescriptor;
+ import java.io.IOException;
+ import java.io.OutputStreamWriter;
+ import java.nio.charset.StandardCharsets;
+@@ -1177,7 +1183,7 @@ public class ZygoteProcess implements IZygoteProcess {
+      * @param zygoteSocketAddress The name of the socket to connect to.
+      */
+     public static void waitForConnectionToZygote(LocalSocketAddress zygoteSocketAddress) {
+-        waitForConnectionToZygote(zygoteSocketAddress, false);
++        waitForConnectionToZygote(zygoteSocketAddress, false, NO_CHILD_PID);
+     }
+ 
+     /**
+@@ -1185,34 +1191,133 @@ public class ZygoteProcess implements IZygoteProcess {
+      * @param zygoteSocketAddress The name of the socket to connect to.
+      */
+     public static void waitForConnectionToNativeZygote(LocalSocketAddress zygoteSocketAddress) {
+-        waitForConnectionToZygote(zygoteSocketAddress, true);
++        waitForConnectionToZygote(zygoteSocketAddress, true, NO_CHILD_PID);
+     }
+ 
+-    private static void waitForConnectionToZygote(LocalSocketAddress zygoteSocketAddress,
+-                                                  boolean isNativeZygote) {
+-        int numRetries = ZYGOTE_CONNECT_TIMEOUT_MS / ZYGOTE_CONNECT_RETRY_DELAY_MS;
+-        for (int n = numRetries; n >= 0; n--) {
++    /**
++     * Like {@link #waitForConnectionToNativeZygote(LocalSocketAddress)}, but gives up as soon as
++     * the child zygote with the given PID has exited instead of waiting for the full time-out.
++     * @param zygoteSocketAddress The name of the socket to connect to.
++     * @param childZygotePid The PID of the child zygote that serves the socket.
++     * @return {@link #CONNECTED}, {@link #TIMED_OUT} or {@link #CHILD_EXITED}.
++     */
++    public static int waitForConnectionToNativeZygote(LocalSocketAddress zygoteSocketAddress,
++                                                      int childZygotePid) {
++        return waitForConnectionToZygote(zygoteSocketAddress, true, childZygotePid);
++    }
++
++    /** Results of waiting for a zygote socket. */
++    public static final int CONNECTED = 0;
++    public static final int TIMED_OUT = 1;
++    public static final int CHILD_EXITED = 2;
++
++    private static final int NO_CHILD_PID = -1;
++
++    /** Log a failed connection attempt at most this often while waiting. */
++    private static final long ZYGOTE_CONNECT_LOG_INTERVAL_MS = 1000;
++
++    /** Check whether the child zygote is still there at most this often. */
++    private static final long CHILD_ZYGOTE_EXIT_CHECK_INTERVAL_MS = 100;
++
++    /** "pid (comm) S": the state follows within the first 32 bytes (comm is at most 16). */
++    private static final int PROC_STAT_PREFIX_BYTES = 64;
++
++    private static int waitForConnectionToZygote(LocalSocketAddress zygoteSocketAddress,
++                                                 boolean isNativeZygote, int childZygotePid) {
++        // A deadline, not a retry count: connection attempts and exit checks take time too.  It
++        // bounds the retries only; a single attempt can still block as before (for the managed
++        // zygote, ZygoteState.connect() reads the ABI list without a time-out), and an attempt
++        // that succeeds after the deadline still counts as connected.
++        final long deadline = SystemClock.elapsedRealtime() + ZYGOTE_CONNECT_TIMEOUT_MS;
++        long nextLog = 0;
++        long nextExitCheck = 0;
++        while (true) {
+             try {
+                 if (isNativeZygote) {
+-                    final LocalSocket socket = new LocalSocket(LocalSocket.SOCKET_SEQPACKET);
+-                    socket.connect(zygoteSocketAddress);
+-                    socket.close();
++                    // Close the probe socket after a failed attempt too, not only after a
++                    // successful one: a live but not yet ready child can take many attempts.
++                    try (LocalSocket socket = new LocalSocket(LocalSocket.SOCKET_SEQPACKET)) {
++                        socket.connect(zygoteSocketAddress);
++                    }
+                 } else {
+                     final ZygoteState zs = ZygoteState.connect(zygoteSocketAddress, null);
+                     zs.close();
+                 }
+-                return;
++                return CONNECTED;
+             } catch (IOException ioe) {
+-                Log.w(LOG_TAG,
+-                        "Got error connecting to zygote, retrying. msg= " + ioe.getMessage());
++                final long now = SystemClock.elapsedRealtime();
++                if (now >= nextLog) {
++                    Log.w(LOG_TAG,
++                            "Got error connecting to zygote, retrying. msg= " + ioe.getMessage());
++                    nextLog = now + ZYGOTE_CONNECT_LOG_INTERVAL_MS;
++                }
++            }
++
++            final long now = SystemClock.elapsedRealtime();
++            // A child zygote that has exited will never accept a connection.  Waiting for the
++            // time-out would block the caller (the process start thread of system_server, which
++            // serializes all app starts) for ZYGOTE_CONNECT_TIMEOUT_MS.
++            if (childZygotePid > 0 && now >= nextExitCheck) {
++                nextExitCheck = now + CHILD_ZYGOTE_EXIT_CHECK_INTERVAL_MS;
++                if (childZygoteExited(childZygotePid)) {
++                    Slog.e(LOG_TAG, "Child zygote " + childZygotePid
++                            + " exited, giving up on socket " + zygoteSocketAddress.getName());
++                    return CHILD_EXITED;
++                }
++            }
++            if (now >= deadline) {
++                break;
+             }
+ 
+             try {
+-                Thread.sleep(ZYGOTE_CONNECT_RETRY_DELAY_MS);
++                Thread.sleep(Math.min(ZYGOTE_CONNECT_RETRY_DELAY_MS, deadline - now));
+             } catch (InterruptedException ignored) { }
+         }
+         Slog.wtf(LOG_TAG, "Failed to connect to Zygote through socket "
+                 + zygoteSocketAddress.getName());
++        return TIMED_OUT;
++    }
++
++    /**
++     * Whether the process has certainly exited: /proc/<pid> is gone (ENOENT, ESRCH), or it is a
++     * zombie its parent has not reaped yet.  Every other outcome, including EACCES, EMFILE or an
++     * unexpected format, counts as alive, so the caller keeps waiting as it did before.
++     * Unlike {@link ChildZygoteProcess#isDead()} this does not compare the UID, because a freshly
++     * forked child zygote may not have switched to its UID yet.
++     */
++    private static boolean childZygoteExited(int pid) {
++        StrictMode.ThreadPolicy oldPolicy = StrictMode.allowThreadDiskReads();
++        FileDescriptor fd = null;
++        try {
++            fd = Os.open("/proc/" + pid + "/stat", OsConstants.O_RDONLY | OsConstants.O_CLOEXEC, 0);
++            final byte[] buf = new byte[PROC_STAT_PREFIX_BYTES];
++            final int len = Os.read(fd, buf, 0, buf.length);
++            return isExitedProcStat(buf, len);
++        } catch (ErrnoException e) {
++            return e.errno == OsConstants.ENOENT || e.errno == OsConstants.ESRCH;
++        } catch (IOException | RuntimeException e) {
++            return false;
++        } finally {
++            IoUtils.closeQuietly(fd);
++            StrictMode.setThreadPolicy(oldPolicy);
++        }
++    }
++
++    /**
++     * Parses the state from the start of /proc/<pid>/stat ("pid (comm) S ...").  comm may contain
++     * spaces and parentheses, so the state follows the last ')' in the prefix; no later field
++     * contains one.
++     */
++    static boolean isExitedProcStat(byte[] buf, int len) {
++        for (int i = Math.min(len, buf.length) - 1; i >= 0; i--) {
++            if (buf[i] == ')') {
++                if (i + 2 >= len || buf[i + 1] != ' ') {
++                    return false;
++                }
++                return buf[i + 2] == 'Z' || buf[i + 2] == 'X';
++            }
++        }
++        return false;
+     }
+ 
+     /**
