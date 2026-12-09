@@ -3,6 +3,8 @@
 Unofficial LineageOS 24.0 (Android 17) builds for the **Samsung Galaxy Tab S7 FE Wi-Fi, SM-T733** only (not for
 the LTE/5G models). Monthly releases, built from public sources plus Samsung firmware blobs.
 
+Discussion and support: [XDA thread](https://xdaforums.com/t/rom-17-0-gts7fewifi-unofficial-lineageos-24-0-for-galaxy-tab-s7-fe-wifi-t733-microg-and-vanilla.4812067/)
+
 ## Variants
 
 | Variant | Google services | For whom |
