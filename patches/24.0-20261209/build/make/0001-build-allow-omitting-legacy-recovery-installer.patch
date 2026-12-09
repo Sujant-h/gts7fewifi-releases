@@ -1,0 +1,93 @@
+From 25a727daad851bbfb910465f26356714db2ebfbf Mon Sep 17 00:00:00 2001
+From: Codex <codex@openai.com>
+Date: Wed, 2 Dec 2026 13:16:33 +0100
+Subject: [PATCH] build: allow omitting the legacy non-A/B recovery installer
+
+Keep building the standalone recovery and recovery entry in the OTA.
+Allow boards to omit the first-boot recovery installer and its payload,
+and record the policy in target-files so full OTA generation can accept
+the intentional absence. Other boards still require the payload.
+---
+ core/Makefile                    | 11 ++++++++++-
+ tools/releasetools/non_ab_ota.py |  6 ++++--
+ 2 files changed, 14 insertions(+), 3 deletions(-)
+
+diff --git a/core/Makefile b/core/Makefile
+index 65c45cb..4962e7b 100644
+--- a/core/Makefile
++++ b/core/Makefile
+@@ -2630,7 +2630,9 @@ endif
+ #      install
+ #      (BOARD_MOVE_RECOVERY_RESOURCES_TO_VENDOR_BOOT = true).
+ 
+-ifeq (,$(filter true, $(BOARD_USES_FULL_RECOVERY_IMAGE) $(BOARD_USES_RECOVERY_AS_BOOT) \
++#   f) Recovery is installed separately and the first-boot installer is disabled.
++ifeq (,$(filter true, $(BOARD_SKIP_LEGACY_RECOVERY_INSTALL) \
++  $(BOARD_USES_FULL_RECOVERY_IMAGE) $(BOARD_USES_RECOVERY_AS_BOOT) \
+   $(BOARD_INCLUDE_RECOVERY_DTBO) $(BOARD_INCLUDE_RECOVERY_ACPIO) \
+   $(BOARD_MOVE_RECOVERY_RESOURCES_TO_VENDOR_BOOT) $(BOARD_RAMDISK_USE_LZ4) $(BOARD_RAMDISK_USE_XZ)))
+ # Named '.dat' so we don't attempt to use imgdiff for patching it.
+@@ -3884,6 +3886,7 @@ INSTALLED_SYSTEMIMAGE := $(INSTALLED_SYSTEMIMAGE_TARGET)
+ # as the source (since they are very similar).  Generate the patch so
+ # we can see how big it's going to be, and include that in the system
+ # image size check calculation.
++ifneq ($(BOARD_SKIP_LEGACY_RECOVERY_INSTALL),true)
+ ifneq ($(INSTALLED_BOOTIMAGE_TARGET),)
+ ifneq ($(INSTALLED_RECOVERYIMAGE_TARGET),)
+ ifneq ($(BOARD_USES_FULL_RECOVERY_IMAGE),true)
+@@ -3908,6 +3911,7 @@ RECOVERY_FROM_BOOT_PATCH := $(INSTALLED_RECOVERYIMAGE_TARGET)
+ endif # BOARD_USES_FULL_RECOVERY_IMAGE
+ endif # INSTALLED_RECOVERYIMAGE_TARGET
+ endif # INSTALLED_BOOTIMAGE_TARGET
++endif # BOARD_SKIP_LEGACY_RECOVERY_INSTALL
+ 
+ $(INSTALLED_SYSTEMIMAGE_TARGET): $(BUILT_SYSTEMIMAGE)
+ 	@echo "Install system fs image: $@"
+@@ -6182,6 +6186,9 @@ endif
+ ifeq ($(BOARD_USES_FULL_RECOVERY_IMAGE),true)
+ 	$(hide) echo "full_recovery_image=true" >> $@
+ endif
++ifeq ($(BOARD_SKIP_LEGACY_RECOVERY_INSTALL),true)
++	$(hide) echo "skip_legacy_recovery_install=true" >> $@
++endif
+ ifdef BOARD_USES_VENDORIMAGE
+ 	$(hide) echo "board_uses_vendorimage=true" >> $@
+ endif
+@@ -7011,11 +7018,13 @@ ifneq ($(PRODUCT_SYSTEM_DLKM_BASE_FS_PATH),)
+ 	  $(zip_root)/META/$(notdir $(PRODUCT_SYSTEM_DLKM_BASE_FS_PATH))
+ endif
+ ifeq ($(TARGET_OTA_ALLOW_NON_AB),true)
++ifneq ($(BOARD_SKIP_LEGACY_RECOVERY_INSTALL),true)
+ ifneq ($(INSTALLED_RECOVERYIMAGE_TARGET),)
+ 	$(hide) PATH=$(INTERNAL_USERIMAGES_BINARY_PATHS):$$PATH MKBOOTIMG=$(MKBOOTIMG) \
+ 	    $(MAKE_RECOVERY_PATCH) $(zip_root) $(zip_root)
+ endif
+ endif
++endif
+ ifeq ($(AB_OTA_UPDATER),true)
+ 	@# When using the A/B updater, include the updater config files in the zip.
+ 	$(hide) cp $(TOPDIR)system/update_engine/update_engine.conf $(zip_root)/META/update_engine_config.txt
+diff --git a/tools/releasetools/non_ab_ota.py b/tools/releasetools/non_ab_ota.py
+index 2d1075e..70b7280 100644
+--- a/tools/releasetools/non_ab_ota.py
++++ b/tools/releasetools/non_ab_ota.py
+@@ -119,6 +119,10 @@ def CopyInstallTools(output_zip):
+ 
+ 
+ def WriteFullOTAPackage(input_zip, output_file):
++  if (OPTIONS.info_dict.get("skip_legacy_recovery_install") != "true" and
++      not HasRecoveryPatch(input_zip, info_dict=OPTIONS.info_dict)):
++    raise common.ExternalError("target-files package lacks the recovery install payload")
++
+   target_info = common.BuildInfo(OPTIONS.info_dict, OPTIONS.oem_dicts)
+ 
+   # We don't know what version it will be installed on top of. We expect the API
+@@ -149,8 +153,6 @@ def WriteFullOTAPackage(input_zip, output_file):
+       metadata=metadata,
+       info_dict=OPTIONS.info_dict)
+ 
+-  assert HasRecoveryPatch(input_zip, info_dict=OPTIONS.info_dict)
+-
+   # Assertions (e.g. downgrade check, device properties check).
+   #ts = target_info.GetBuildProp("ro.build.date.utc")
+   #ts_text = target_info.GetBuildProp("ro.build.date")

@@ -1,0 +1,29 @@
+From 5ff4f2eaed4786c73deb86b1754dd9507761c964 Mon Sep 17 00:00:00 2001
+From: Sujanth Laurin Suthaharan <sujanth.suthaharan@hm.edu>
+Date: Tue, 8 Dec 2026 14:59:26 +0100
+Subject: [PATCH] gms: Do not install the F-Droid Privileged Extension
+
+F-Droid 2.0 installs and updates apps through the platform installer
+and no longer calls the extension; it only shows a migration notice.
+On the device the last install through the extension was 12 seconds
+before F-Droid updated itself to 2.0.3, and all later updates went
+through org.fdroid.fdroid. Shipping it keeps an unused privileged app
+with INSTALL_PACKAGES and DELETE_PACKAGES in the image.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_017FCE4BjATjpKQ9ZWBhENfR
+---
+ products/gms.mk | 1 -
+ 1 file changed, 1 deletion(-)
+
+diff --git a/products/gms.mk b/products/gms.mk
+index 979a529..1c177d3 100644
+--- a/products/gms.mk
++++ b/products/gms.mk
+@@ -3,6 +3,5 @@ PRODUCT_PACKAGES += \
+ 	GsfProxy \
+ 	FakeStore \
+ 	FDroid \
+-	FDroidPrivilegedExtension \
+ 	additional_repos.xml \
+ 	additional_repos.json

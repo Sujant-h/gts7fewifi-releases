@@ -1,0 +1,75 @@
+From 249db356cc19d6abb5f495b123cbb73b4049e84a Mon Sep 17 00:00:00 2001
+From: Minkyoung Kim <sleepigmk@gmail.com>
+Date: Mon, 29 Jun 2026 13:24:13 +0900
+Subject: [PATCH 2/3] hwui: Preserve in-memory shader cache on reload to
+ prevent cache loss
+
+When trim(40) is called while a background thread is waiting to flush
+the shader cache to disk, a race condition causes newly compiled shaders
+to be permanently lost.
+
+The sequence is as follows:
+- A shader miss triggers compilation and the result is written to the
+  in-memory cache (A). A background thread is spawned to flush it to
+  disk (B) after a 4-second delay.
+- trim(40) releases VkDevice/VkInstance before the flush completes.
+- An immediate render request reinitializes Vulkan and reloads cache A
+  from disk, discarding all shaders compiled since the last flush.
+- The background thread wakes up and writes the stale cache A back to
+  disk, permanently overwriting cache B with the pre-compilation state.
+
+Fix by retaining the existing in-memory cache (A) during reload if it
+is already present, rather than unconditionally replacing it with the
+contents read from disk.
+
+Bug:
+Test: Manual - verified shader cache is preserved after trim(40) and
+      Vulkan reinitialization cycle.
+Change-Id: I04592864e4cfdedfca6b5dc1bc74b95603b64a6c
+---
+ libs/hwui/pipeline/skia/ShaderCache.cpp   |  2 ++
+ libs/hwui/tests/unit/ShaderCacheTests.cpp | 14 ++++++++++++++
+ 2 files changed, 16 insertions(+)
+
+diff --git a/libs/hwui/pipeline/skia/ShaderCache.cpp b/libs/hwui/pipeline/skia/ShaderCache.cpp
+index 22f59a67bccb..ef2429fed78c 100644
+--- a/libs/hwui/pipeline/skia/ShaderCache.cpp
++++ b/libs/hwui/pipeline/skia/ShaderCache.cpp
+@@ -85,6 +85,8 @@ void ShaderCache::initShaderDiskCache(const void* identity, ssize_t size) {
+     ATRACE_NAME("initShaderDiskCache");
+     std::lock_guard lock(mMutex);
+ 
++    if (mSavePending) return;
++
+     // Emulators can switch between different renders either as part of config
+     // or snapshot migration. Also, program binaries may not work well on some
+     // desktop / laptop GPUs. Thus, disable the shader disk cache for emulator builds.
+diff --git a/libs/hwui/tests/unit/ShaderCacheTests.cpp b/libs/hwui/tests/unit/ShaderCacheTests.cpp
+index fba11e65e628..9299b5ba7879 100644
+--- a/libs/hwui/tests/unit/ShaderCacheTests.cpp
++++ b/libs/hwui/tests/unit/ShaderCacheTests.cpp
+@@ -270,10 +270,24 @@ TEST(ShaderCacheTest, testWriteAndRead) {
+     ShaderCache::get().initShaderDiskCache();
+     ASSERT_NE((outVS2 = ShaderCache::get().load(GrProgramDescTest(432))), sk_sp<SkData>());
+     ASSERT_TRUE(checkShader(outVS2, dataBuffer));
++    ShaderCacheTestUtils::terminate(ShaderCache::get(), false);
++
++    // load same file with deferred file save
++    ShaderCacheTestUtils::setSaveDelayMs(ShaderCache::get(), 10); //set defer time 1s
++    ShaderCache::get().initShaderDiskCache();
++    ASSERT_NE((outVS2= ShaderCache::get().load(GrProgramDescTest(432))), sk_sp<SkData>());
++    ASSERT_FALSE(checkShader(outVS2, "ewData2"));
++    // change data, store to disk after delay, read back again and data must be preserved in disk cache
++    setShader(inVS, "ewData2");
++    ShaderCache::get().store(GrProgramDescTest(432), *inVS.get(), SkString());
++    ShaderCache::get().initShaderDiskCache();
++    ASSERT_NE((outVS2 = ShaderCache::get().load(GrProgramDescTest(432))), sk_sp<SkData>());
++    ASSERT_TRUE(checkShader(outVS2, "ewData2"));
+ 
+     ShaderCacheTestUtils::terminate(ShaderCache::get(), false);
+     ASSERT_NO_FATAL_FAILURE(deleteFileAssertSuccess(cacheFile1));
+     ASSERT_NO_FATAL_FAILURE(deleteFileAssertSuccess(cacheFile2));
++    ASSERT_NO_FATAL_FAILURE(ShaderCacheTestUtils::waitForPendingSave(ShaderCache::get()));
+ }
+ 
+ TEST(ShaderCacheTest, testCacheValidation) {
