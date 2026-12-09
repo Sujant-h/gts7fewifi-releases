@@ -1,6 +1,7 @@
 # Known issues
 
-Status for 24.0-20261209. Reports with logs (`adb logcat -d`, time of the problem) are welcome as issues.
+Status for 24.0-20261209. Reports with logs (`adb logcat -d`, time of the problem) are welcome as issues or in the
+[XDA thread](https://xdaforums.com/t/rom-17-0-gts7fewifi-unofficial-lineageos-24-0-for-galaxy-tab-s7-fe-wifi-t733-microg-and-vanilla.4812067/).
 
 ## 24.0-20261126 (fixed in 24.0-20261209)
 
