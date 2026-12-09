@@ -172,6 +172,28 @@ def git(*args):
     return subprocess.check_output(["git", *args], text=True)
 
 
+def check_upgrade_report(report, old_timestamp, old_asset, timestamp, asset):
+    """Beleg fuer das microG-Upgrade vom veroeffentlichten Build auf den neuen.
+    method "device" (Standard, ota-upgrade-check.sh): Update am Tablet mit erhaltenen Daten.
+    method "static" (ota-vergleich.sh): Paketvergleich der beiden OTA-ZIPs ohne FEHLER, nur wenn am
+    Tablet nicht der veroeffentlichte Build lief. Er muss genau das ZIP des bisherigen Feeds nennen."""
+    expected = {
+        "result": "PASS", "device": DEVICE, "variant": "microg",
+        "from_datetime": old_timestamp, "to_datetime": timestamp,
+        "filename": asset["filename"], "sha256": asset["sha256"],
+    }
+    method = report.get("method", "device")
+    if method == "static":
+        expected.update(from_filename=old_asset["filename"], from_sha256=old_asset["sha256"],
+                        fehler=0)
+    elif method != "device":
+        raise ValueError(f"microG-Upgradebericht: unbekannte Methode {method!r}")
+    bad = [k for k, v in expected.items() if report.get(k) != v]
+    if bad:
+        raise ValueError("microG-Upgradebericht passt nicht zu Ausgangsbuild und OTA: " + ", ".join(bad))
+    print(f"OK microG-Upgradebericht ({method}): {old_asset['filename']} -> {asset['filename']}")
+
+
 def verify_feed_pr(base, cert, zip_dir=None):
     if not re.fullmatch(r"[0-9a-f]{40}", base):
         raise ValueError("Ungueltiger Basis-Commit")
@@ -191,22 +213,14 @@ def verify_feed_pr(base, cert, zip_dir=None):
         raise ValueError("Feed-Aenderung zusammen mit .github/ (eigener PR): " + ", ".join(tooling))
     tags = set()
     for path, old, current in changed:
-        _, old_timestamp, _ = parse_feed(path, old)
+        _, old_timestamp, old_asset = parse_feed(path, old)
         tag, timestamp, asset = parse_feed(path, current)
         tags.add(tag)
         if timestamp <= old_timestamp:
             raise ValueError(f"Build-Zeitstempel muss steigen: {path}")
         if path.name.endswith("-microg.json"):
-            report = json.loads(Path("ota-upgrade-microg.json").read_text())
-            expected = {
-                "result": "PASS", "device": DEVICE, "variant": "microg",
-                "from_datetime": old_timestamp, "to_datetime": timestamp,
-                "filename": asset["filename"], "sha256": asset["sha256"],
-            }
-            bad = [k for k, v in expected.items() if report.get(k) != v]
-            if bad:
-                raise ValueError("microG-Upgradebericht passt nicht zu Ausgangsbuild und OTA: "
-                                 + ", ".join(bad))
+            check_upgrade_report(json.loads(Path("ota-upgrade-microg.json").read_text()),
+                                 old_timestamp, old_asset, timestamp, asset)
         verify_asset(timestamp, asset, cert, zip_dir)
     if len(tags) != 1:
         raise ValueError("Geaenderte Feeds zeigen auf verschiedene Release-Tags: " + ", ".join(sorted(tags)))
