@@ -45,6 +45,8 @@ same partition layout and encryption settings, checked by comparing both OTA pac
   of the amplifier calibration nodes).
 - Charging limit (Settings -> Battery -> Charging control) now holds the battery at the limit while the charger stays
   connected, instead of charging and discharging in cycles.
+- Samsung's sensor service `factory.ssc` no longer crashes several times a day: the kernel no longer sends it a
+  charging status message it does not handle.
 - `/data` uses f2fs `fsync_mode=posix` instead of `nobarrier` (safer on sudden power loss).
 - Taskbar stays visible when the navigation hint is disabled (LineageOS).
 - Kernel: 33 fixes from LineageOS `android_kernel_qcom_sm8350` (November 2026), mostly security: af_unix, fuse-bpf,

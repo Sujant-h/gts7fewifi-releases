@@ -8,6 +8,8 @@ Status for 24.0-20261209. Reports with logs (`adb logcat -d`, time of the proble
   (touch has no effect meanwhile).
 - **Charging control lets the battery discharge** while the charger is connected instead of holding the limit.
 - The factory speaker calibration is not applied.
+- **`factory.ssc` tombstones** several times a day: Samsung's sensor service aborted on a charging status message
+  it does not handle. The message is no longer sent; no tombstone since.
 
 ## 24.0-20261125 (fixed in 24.0-20261126)
 
@@ -34,13 +36,18 @@ Status for 24.0-20261209. Reports with logs (`adb logcat -d`, time of the proble
 - **Colors look washed out after turning the screen on**, for about 20 s up to minutes; turning the screen off
   and on again fixes it. 24.0-20261209 contains the fix for the most likely cause (the panel got no hardware reset
   when waking with double-tap-to-wake enabled); under observation until it has not come back for a while.
+- **Chrome or WebView pages stay blank** in rare cases: the Android service that starts their renderer processes
+  (`zygote_next`) stops working. Since this release other apps keep starting normally (before, every app start
+  hung for about 60 seconds), and LineageOS fixed the likely cause in `system/zygote`; under observation. If it
+  happens, restart the tablet.
+- **Touch does not respond for a few minutes after waking** the screen with the power key (seen once on a
+  development build, FocalTech touch chip without interrupts). This release retries an incomplete touch resume;
+  under observation. Reports with the time of the problem help.
 - **SystemUI restarts** occasionally in desktop mode or when opening Recents (WM Shell exceptions in framework
   code, not device specific). Observed twice on one day; under observation.
-- **`factory.ssc` tombstones** (`SIGABRT`) appear in the logs from time to time. It is a closed-source Samsung
-  sensor calibration service; sensors keep working. Harmless.
 - **Thermal HAL tombstones** (`vendor.samsung.hardware.thermal@1.0-service`, `SIGABRT` "Failed HIDL return status
-  not checked") appear occasionally; seen so far during long load tests. It is a closed-source Samsung service; no
-  throttling or app crashes were observed with it.
+  not checked") appear occasionally. It is a closed-source Samsung service; no throttling or app crashes were
+  observed with it.
 - dmesg: `sysfs: cannot create duplicate filename '//wifi'` at boot. Harmless.
 - **Updates never replace the recovery**, and the Updater option **"Update recovery" does nothing**. The ZIP only
   flashes boot, dtbo and vendor_boot (as on other LineageOS devices without A/B slots), and the service behind the
